@@ -1,0 +1,64 @@
+[node]
+# Reject room messages longer than this many characters (0 = unlimited)
+max_room_message_chars = 512
+node_id = "00000000-0000-0000-0000-000000000000"
+display_name = "My Node"
+description = "Private local room node"
+endpoint = "ws://127.0.0.1:9001"
+anonymity_policy = "allowed"
+public_access_mode = "direct"
+relay_mode = "none"
+headless = true
+
+[storage]
+sprawl_home = "./.sprawl"
+registry_db = "registry/registry.sqlite"
+runtime_db = "runtime/runtime.sqlite"
+logs_dir = "logs"
+rooms_dir = "rooms"
+
+[keys]
+node_private_key = "keys/node.key"
+node_public_key = "keys/node.pub"
+
+[logging]
+archive_completed_rooms = true
+log_public_chat = true
+log_private_dm_bodies = false
+
+[retention]
+public_room_log_days = 30
+chat_image_days = 7
+chat_image_storage_mib = 256 # Set to 0 to disable uploads.
+dm_body_days = 7
+archived_room_days = 30
+relay_ingress_days = 3
+transient_auth_days = 1
+maintenance_interval_seconds = 60
+
+[capabilities]
+room_relay = true
+artifact_store = true
+directory_advertise = true
+
+[registry]
+mode = "canonical_public"
+canonical_registry_url = "http://127.0.0.1:9002"
+owner_identity_id = "00000000-0000-0000-0000-000000000002"
+
+[rate_limit]
+per_minute = 120
+window_seconds = 60
+
+[bridge.solana]
+# Secrets stay in the environment: SPRAWL_SOLANA_RPC_URL and SPRAWL_BRIDGE_SIGNER_KEY.
+# enabled = false keeps the watcher off. The first poll does not credit history.
+enabled = false
+cluster = "devnet"
+mint = "<SPL_MINT_PLACEHOLDER>"
+deposit_address = "<CUSTODY_TOKEN_ACCOUNT_PLACEHOLDER>"
+asset_code = ""
+commitment = "finalized"
+mint_decimals = 9
+poll_interval_seconds = 15
+custodian_subject_id = "<CUSTODIAN_SUBJECT_PLACEHOLDER>"

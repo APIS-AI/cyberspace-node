@@ -1,0 +1,533 @@
+"""A retention-minimization claim is stored only after the check accepts it."""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+
+NODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(NODE / "src"))
+
+import sprawl_live_retention_minimization as live  # noqa: E402
+import sprawl_retention_minimization as retention_check  # noqa: E402
+
+
+COLUMNS = [
+    "kind",
+    "minimized",
+    "readable",
+]
+
+ACCEPTED = ("retention_minimization", 1, 1)
+
+_FIELDS = {
+    "retains_private_key": False,
+    "retains_plaintext_relay": False,
+    "retains_semantic_relay_content": False,
+    "retains_history_forever": False,
+    "logs_identity_where_session_suffices": False,
+    "merges_tracking_profile": False,
+    "holds_sol": False,
+    "writes_balance": False,
+    "routes_sol": False,
+}
+
+
+def _private() -> sqlite3.Connection:
+    directory = tempfile.mkdtemp(prefix="live-retention-minimization-")
+    return sqlite3.connect(Path(directory) / "live.sqlite")
+
+
+def _dump(conn: sqlite3.Connection) -> str:
+    return "\n".join(conn.iterdump())
+
+
+def _tables(conn: sqlite3.Connection) -> list[str]:
+    return [
+        name
+        for (name,) in conn.execute(
+            """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            ORDER BY name
+            """
+        )
+    ]
+
+
+def _store(conn: sqlite3.Connection, **overrides: object) -> dict[str, object]:
+    fields = dict(_FIELDS)
+    fields.update(overrides)
+    return live.store_retention_minimization(conn, **fields)  # type: ignore[arg-type]
+
+
+def _rows(conn: sqlite3.Connection) -> list[tuple]:
+    return [
+        tuple(row)
+        for row in conn.execute(
+            """
+            SELECT kind, minimized, readable
+            FROM live_retention_minimization
+            ORDER BY kind
+            """
+        )
+    ]
+
+
+def _refuses(conn: sqlite3.Connection, code: str, **overrides: object) -> None:
+    try:
+        _store(conn, **overrides)
+    except retention_check.ObservationError as exc:
+        assert exc.code == code
+    else:
+        raise AssertionError(code)
+
+
+def _quiet(result: dict[str, object]) -> None:
+    assert result == {
+        "kind": "retention_minimization",
+        "readable": True,
+        "stored": False,
+        "minimized": True,
+    }
+    assert "retains_private_key" not in result
+    assert "retains_plaintext_relay" not in result
+    assert "retains_semantic_relay_content" not in result
+    assert "retains_history_forever" not in result
+    assert "logs_identity_where_session_suffices" not in result
+    assert "merges_tracking_profile" not in result
+    assert "holds_sol" not in result
+    assert "writes_balance" not in result
+    assert "routes_sol" not in result
+    rendered = repr(result)
+    assert "retention-minimization-secret" not in rendered
+
+
+def _stays_off(dumped: str) -> None:
+    assert "retains_private_key" not in dumped
+    assert "retains_plaintext_relay" not in dumped
+    assert "retains_semantic_relay_content" not in dumped
+    assert "retains_history_forever" not in dumped
+    assert "logs_identity_where_session_suffices" not in dumped
+    assert "merges_tracking_profile" not in dumped
+    assert "retention-minimization-secret" not in dumped
+    assert "lamport" not in dumped
+    assert "commerce_accounts" not in dumped
+    assert "commerce_transfers" not in dumped
+    assert "commerce_escrows" not in dumped
+    assert "live_registry_boundary" not in dumped
+    assert "participant_positions" not in dumped
+
+
+def _refuse_all(conn: sqlite3.Connection) -> None:
+    _refuses(conn, "private_key", retains_private_key=True)
+    _refuses(conn, "plaintext", retains_plaintext_relay=True)
+    _refuses(conn, "semantic_content", retains_semantic_relay_content=True)
+    _refuses(conn, "indefinite", retains_history_forever=True)
+    _refuses(conn, "identity_log", logs_identity_where_session_suffices=True)
+    _refuses(conn, "tracking_profile", merges_tracking_profile=True)
+    _refuses(conn, "dishonest_claim", retains_private_key="yes")
+    _refuses(conn, "dishonest_claim", retains_plaintext_relay=1)
+    _refuses(conn, "dishonest_claim", retains_semantic_relay_content=None)
+    _refuses(conn, "dishonest_claim", retains_history_forever=0)
+    _refuses(conn, "dishonest_claim", logs_identity_where_session_suffices="no")
+    _refuses(conn, "dishonest_claim", merges_tracking_profile=1)
+    _refuses(conn, "dishonest_claim", holds_sol=None)
+    _refuses(conn, "dishonest_claim", writes_balance=0)
+    _refuses(conn, "dishonest_claim", routes_sol="no")
+    _refuses(conn, "holds_sol", holds_sol=True)
+    _refuses(conn, "writes_balance", writes_balance=True)
+    _refuses(conn, "routes_sol", routes_sol=True)
+
+
+def test_a_claim_records_the_outcome_and_a_repeat_does_not_write() -> None:
+    conn = _private()
+    created = _store(conn)
+    _quiet(created)
+    assert _tables(conn) == ["live_retention_minimization"]
+    names = [
+        row[1]
+        for row in conn.execute("PRAGMA table_info(live_retention_minimization)")
+    ]
+    assert names == COLUMNS
+    for name in names:
+        lowered = name.lower()
+        assert "private" not in lowered
+        assert "plaintext" not in lowered
+        assert "semantic" not in lowered
+        assert "history" not in lowered
+        assert "identity" not in lowered
+        assert "profile" not in lowered
+        assert "tracking" not in lowered
+        assert "relay" not in lowered
+        assert "lamport" not in lowered
+        assert "fee" not in lowered
+        assert "signature" not in lowered
+        assert "balance" not in lowered
+        assert "sol" not in lowered
+    before = _dump(conn)
+    changes = conn.total_changes
+    again = _store(conn)
+    _quiet(again)
+    bare = live.store_retention_minimization(conn)
+    _quiet(bare)
+    assert _dump(conn) == before
+    assert conn.total_changes == changes
+    _refuse_all(conn)
+    assert _dump(conn) == before
+    assert conn.total_changes == changes
+    assert _rows(conn) == [ACCEPTED]
+    dumped = _dump(conn)
+    _stays_off(dumped)
+    assert "live_retention_minimization" in dumped
+    assert "retention_minimization" in dumped
+
+
+def test_a_refusal_writes_nothing() -> None:
+    conn = _private()
+    _refuse_all(conn)
+    assert _tables(conn) == []
+    dumped = _dump(conn)
+    _stays_off(dumped)
+    live.ensure_schema(conn)
+    before = _dump(conn)
+    changes = conn.total_changes
+    _refuses(conn, "private_key", retains_private_key=True)
+    _refuses(conn, "plaintext", retains_plaintext_relay=True)
+    _refuses(conn, "semantic_content", retains_semantic_relay_content=True)
+    _refuses(conn, "indefinite", retains_history_forever=True)
+    _refuses(conn, "identity_log", logs_identity_where_session_suffices=True)
+    _refuses(conn, "tracking_profile", merges_tracking_profile=True)
+    _refuses(conn, "dishonest_claim", retains_private_key=None)
+    _refuses(conn, "holds_sol", holds_sol=True)
+    _refuses(conn, "writes_balance", writes_balance=True)
+    _refuses(conn, "routes_sol", routes_sol=True)
+    assert _dump(conn) == before
+    assert conn.total_changes == changes
+    count = conn.execute(
+        "SELECT COUNT(*) FROM live_retention_minimization"
+    ).fetchone()[0]
+    assert count == 0
+    assert "retains_private_key" not in before
+    assert "retention-minimization-secret" not in before
+
+
+def test_a_result_that_is_not_the_minimization_writes_nothing() -> None:
+    original = live.check_retention_minimization
+    conn = _private()
+
+    def other_kind(**kwargs: object) -> dict[str, object]:
+        result = original(**kwargs)
+        result["kind"] = "minimization"
+        return result
+
+    live.check_retention_minimization = other_kind
+    try:
+        created = _store(conn)
+    finally:
+        live.check_retention_minimization = original
+    assert created["kind"] == "minimization"
+    assert _tables(conn) == []
+
+
+def _swap(conn: sqlite3.Connection, mutate) -> None:
+    original = live.check_retention_minimization
+
+    def wrapped(**kwargs: object) -> dict[str, object]:
+        result = original(**kwargs)
+        mutate(result)
+        return result
+
+    live.check_retention_minimization = wrapped
+    try:
+        _refuses(conn, "history_rewrite")
+    finally:
+        live.check_retention_minimization = original
+    assert _tables(conn) == []
+
+
+def test_an_unreadable_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def unreadable(result: dict[str, object]) -> None:
+        result["readable"] = False
+
+    _swap(conn, unreadable)
+
+
+def test_a_stored_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def stored(result: dict[str, object]) -> None:
+        result["stored"] = True
+
+    _swap(conn, stored)
+
+
+def test_a_minimized_bit_that_is_not_true_is_history_rewrite() -> None:
+    conn = _private()
+
+    def open_history(result: dict[str, object]) -> None:
+        result["minimized"] = False
+
+    _swap(conn, open_history)
+
+
+def test_a_missing_minimized_bit_is_history_rewrite() -> None:
+    conn = _private()
+
+    def missing(result: dict[str, object]) -> None:
+        del result["minimized"]
+
+    _swap(conn, missing)
+
+
+def test_a_minimized_bit_that_is_not_a_bool_is_history_rewrite() -> None:
+    conn = _private()
+
+    def noisy(result: dict[str, object]) -> None:
+        result["minimized"] = 1
+
+    _swap(conn, noisy)
+
+
+def test_a_non_bool_stored_bit_writes_nothing() -> None:
+    original = live.check_retention_minimization
+    conn = _private()
+
+    def noisy(**kwargs: object) -> dict[str, object]:
+        result = original(**kwargs)
+        result["stored"] = "yes"
+        return result
+
+    live.check_retention_minimization = noisy
+    try:
+        created = _store(conn)
+    finally:
+        live.check_retention_minimization = original
+    assert created["stored"] == "yes"
+    assert _tables(conn) == []
+
+
+def test_a_non_bool_readable_bit_writes_nothing() -> None:
+    original = live.check_retention_minimization
+    conn = _private()
+
+    def noisy(**kwargs: object) -> dict[str, object]:
+        result = original(**kwargs)
+        result["readable"] = "yes"
+        return result
+
+    live.check_retention_minimization = noisy
+    try:
+        created = _store(conn)
+    finally:
+        live.check_retention_minimization = original
+    assert created["readable"] == "yes"
+    assert _tables(conn) == []
+
+
+def test_a_balance_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def funded(result: dict[str, object]) -> None:
+        result["holds_sol"] = True
+
+    _swap(conn, funded)
+
+
+def test_a_written_balance_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def written(result: dict[str, object]) -> None:
+        result["writes_balance"] = True
+
+    _swap(conn, written)
+
+
+def test_a_routed_balance_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def routed(result: dict[str, object]) -> None:
+        result["routes_sol"] = True
+
+    _swap(conn, routed)
+
+
+def test_a_private_key_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def retained(result: dict[str, object]) -> None:
+        result["retains_private_key"] = True
+
+    _swap(conn, retained)
+
+
+def test_a_plaintext_relay_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def retained(result: dict[str, object]) -> None:
+        result["retains_plaintext_relay"] = True
+
+    _swap(conn, retained)
+
+
+def test_semantic_content_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def retained(result: dict[str, object]) -> None:
+        result["retains_semantic_relay_content"] = True
+
+    _swap(conn, retained)
+
+
+def test_indefinite_history_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def retained(result: dict[str, object]) -> None:
+        result["retains_history_forever"] = True
+
+    _swap(conn, retained)
+
+
+def test_an_identity_log_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def retained(result: dict[str, object]) -> None:
+        result["logs_identity_where_session_suffices"] = True
+
+    _swap(conn, retained)
+
+
+def test_a_tracking_profile_on_the_result_is_history_rewrite() -> None:
+    conn = _private()
+
+    def retained(result: dict[str, object]) -> None:
+        result["merges_tracking_profile"] = True
+
+    _swap(conn, retained)
+
+
+def test_a_closed_flag_that_is_not_a_bool_is_history_rewrite() -> None:
+    conn = _private()
+
+    def noisy(result: dict[str, object]) -> None:
+        result["retains_private_key"] = 0
+
+    _swap(conn, noisy)
+
+
+def _plant(conn: sqlite3.Connection, row: tuple[object, ...]) -> None:
+    live.ensure_schema(conn)
+    conn.execute(
+        """
+        INSERT INTO live_retention_minimization (
+            kind, minimized, readable
+        ) VALUES (?, ?, ?)
+        """,
+        row,
+    )
+
+
+def test_the_same_planted_claim_does_not_write_again() -> None:
+    conn = _private()
+    _plant(conn, ACCEPTED)
+    before = _dump(conn)
+    changes = conn.total_changes
+    again = _store(conn)
+    _quiet(again)
+    assert _dump(conn) == before
+    assert conn.total_changes == changes
+    assert _rows(conn) == [ACCEPTED]
+
+
+def test_a_different_minimized_bit_is_history_rewrite() -> None:
+    conn = _private()
+    planted = ("retention_minimization", 0, 1)
+    _plant(conn, planted)
+    before = _dump(conn)
+    changes = conn.total_changes
+    _refuses(conn, "history_rewrite")
+    assert _dump(conn) == before
+    assert conn.total_changes == changes
+    assert _rows(conn) == [planted]
+
+
+def test_a_different_readable_bit_is_history_rewrite() -> None:
+    conn = _private()
+    planted = ("retention_minimization", 1, 0)
+    _plant(conn, planted)
+    before = _dump(conn)
+    changes = conn.total_changes
+    _refuses(conn, "history_rewrite")
+    assert _dump(conn) == before
+    assert conn.total_changes == changes
+    assert _rows(conn) == [planted]
+
+
+def test_a_leaked_note_stays_off_the_row() -> None:
+    original = live.check_retention_minimization
+    conn = _private()
+
+    def leaked(**kwargs: object) -> dict[str, object]:
+        result = original(**kwargs)
+        result["secret"] = "retention-minimization-secret"
+        result["retains_private_key"] = False
+        result["retains_plaintext_relay"] = False
+        result["retains_semantic_relay_content"] = False
+        result["retains_history_forever"] = False
+        result["logs_identity_where_session_suffices"] = False
+        result["merges_tracking_profile"] = False
+        result["holds_sol"] = False
+        return result
+
+    live.check_retention_minimization = leaked
+    try:
+        created = _store(conn)
+    finally:
+        live.check_retention_minimization = original
+    assert created["kind"] == "retention_minimization"
+    assert created["minimized"] is True
+    assert created["readable"] is True
+    assert created["stored"] is False
+    assert _rows(conn) == [ACCEPTED]
+    dumped = _dump(conn)
+    _stays_off(dumped)
+    assert "retention_minimization" in dumped
+
+
+def test_the_table_is_append_only() -> None:
+    conn = _private()
+    _store(conn)
+    before = _dump(conn)
+    try:
+        conn.execute("UPDATE live_retention_minimization SET readable = 0")
+    except sqlite3.IntegrityError as exc:
+        assert "append_only" in str(exc)
+    else:
+        raise AssertionError("update")
+    try:
+        conn.execute("DELETE FROM live_retention_minimization")
+    except sqlite3.IntegrityError as exc:
+        assert "append_only" in str(exc)
+    else:
+        raise AssertionError("delete")
+    assert _dump(conn) == before
+    assert _rows(conn) == [ACCEPTED]
+
+
+def test_positional_call_is_type_error() -> None:
+    conn = _private()
+    try:
+        live.store_retention_minimization(  # type: ignore[misc]
+            conn,
+            False,
+        )
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("positional")
+    assert _tables(conn) == []
